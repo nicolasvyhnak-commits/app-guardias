@@ -32,7 +32,7 @@ def cargar_datos():
 
 df = cargar_datos()
 
-# --- LÓGICA DE SALDOS ---
+# --- LÓGICA DE SALDOS Y MÉTRICAS ---
 def obtener_resumen(nombre):
     user_df = df[(df["Empleado"] == nombre) & (df["Estado"] == "Aprobado")]
     h_ganadas = user_df[user_df["Tipo"] == "Guardia"]["Horas"].sum()
@@ -40,6 +40,39 @@ def obtener_resumen(nombre):
     
     balance = h_ganadas - (d_usados * 8)
     return h_ganadas, d_usados, (balance // 8), (balance % 8)
+
+def obtener_metricas_guardias(nombre):
+    user_df = df[(df["Empleado"] == nombre) & (df["Estado"] == "Aprobado") & (df["Tipo"] == "Guardia")].copy()
+    if user_df.empty:
+        return 0, 0, 0
+    
+    user_df["Fecha_DT"] = pd.to_datetime(user_df["Fecha"], format="%d/%m/%Y", errors="coerce")
+    ahora = pd.to_datetime(datetime.now().strftime("%d/%m/%Y"), format="%d/%m/%Y")
+    dias_diff = (ahora - user_df["Fecha_DT"]).dt.days
+    
+    g30 = len(user_df[(dias_diff >= 0) & (dias_diff <= 30)])
+    g60 = len(user_df[(dias_diff >= 0) & (dias_diff <= 60)])
+    g90 = len(user_df[(dias_diff >= 0) & (dias_diff <= 90)])
+    
+    return g30, g60, g90
+
+def generar_dataframe_resumen():
+    resumen_data = []
+    for emp in EMPLEADOS:
+        if emp == "Edgar Galli": continue
+        h_t, d_u, d_d, h_r = obtener_resumen(emp)
+        g30, g60, g90 = obtener_metricas_guardias(emp)
+        resumen_data.append({
+            "Empleado": emp,
+            "Días Disponibles": int(d_d),
+            "Horas p/ próximo día": f"{int(h_r)}/8 hs",
+            "Días ya Usados": int(d_u),
+            "Total Horas Extra": f"{int(h_t)} hs",
+            "Guardias (30d)": g30,
+            "Guardias (60d)": g60,
+            "Guardias (90d)": g90
+        })
+    return pd.DataFrame(resumen_data)
 
 # --- FUNCIÓN PARA GENERAR PDF REPORTE DETALLADO ---
 def clean_txt(text):
@@ -94,7 +127,16 @@ def generar_reporte_pdf(empleado_filtro=None):
         pdf.cell(45, 6, f"{int(h_rem)}/8 hs", border=1, align="C")
         pdf.cell(45, 6, str(int(d_uso)), border=1, align="C")
         pdf.cell(45, 6, f"{int(h_tot)} hs", border=1, align="C")
-        pdf.ln(8)
+        pdf.ln(6)
+        
+        # NUEVAS MÉTRICAS 30/60/90 DÍAS EN EL PDF
+        g30, g60, g90 = obtener_metricas_guardias(emp)
+        pdf.set_font("Helvetica", "B", 9)
+        pdf.set_text_color(40, 90, 150)
+        pdf.cell(10, 6, "", ln=False)
+        pdf.cell(0, 6, clean_txt(f"> Actividad Reciente: {g30} guardias (30 dias) | {g60} guardias (60 dias) | {g90} guardias (90 dias)"), ln=True)
+        pdf.set_text_color(0, 0, 0)
+        pdf.ln(4)
         
         guardias = emp_df[emp_df["Tipo"] == "Guardia"]
         pdf.set_font("Helvetica", "B", 10)
@@ -222,26 +264,24 @@ if user_sel != "Seleccionar...":
             
             if filtro_edgar == "Todos los empleados (Vista Global)":
                 st.subheader("📋 Resumen Consolidado del Sector Títulos")
-                resumen_data = []
-                for emp in EMPLEADOS:
-                    if emp == "Edgar Galli": continue
-                    h_t, d_u, d_d, h_r = obtener_resumen(emp)
-                    resumen_data.append({
-                        "Empleado": emp,
-                        "Días Disponibles": int(d_d),
-                        "Horas p/ próximo día": f"{int(h_r)}/8 hs",
-                        "Días ya Usados": int(d_u),
-                        "Total Horas Extra": f"{int(h_t)} hs"
-                    })
-                st.dataframe(pd.DataFrame(resumen_data), use_container_width=True, hide_index=True)
+                df_resumen = generar_dataframe_resumen()
+                st.dataframe(df_resumen, use_container_width=True, hide_index=True)
                 
                 st.markdown("---")
                 st.subheader("📥 Descargar Reportes Globales")
+                
+                df_export = df.copy()
+                df_export["Fecha_DT"] = pd.to_datetime(df_export["Fecha"], format="%d/%m/%Y", errors="coerce")
+                df_export = df_export.sort_values(by="Fecha_DT", ascending=False)
+                df_export["Fecha"] = df_export["Fecha_DT"].dt.strftime("%Y-%m-%d").fillna(df_export["Fecha"])
+                df_export = df_export.drop(columns=["Fecha_DT"])
+                
                 c_g1, c_g2 = st.columns(2)
                 with c_g1:
                     buffer = io.BytesIO()
                     with pd.ExcelWriter(buffer, engine='xlsxwriter') as writer:
-                        df.to_excel(writer, index=False)
+                        df_resumen.to_excel(writer, sheet_name="Resumen de Metricas", index=False)
+                        df_export.to_excel(writer, sheet_name="Detalle de Movimientos", index=False)
                     st.download_button("📥 Excel Global", buffer.getvalue(), f"Titulos_Global_{datetime.now().strftime('%Y-%m-%d')}.xlsx", use_container_width=True)
                 with c_g2:
                     pdf_data = generar_reporte_pdf()
@@ -278,29 +318,49 @@ if user_sel != "Seleccionar...":
                     else:
                         st.info("Sin horas cargadas para graficar.")
                         
-                    # Métrica de los últimos 30 días
-                    user_df = df[(df["Empleado"] == filtro_edgar) & (df["Estado"] == "Aprobado")].copy()
-                    user_df["Fecha_DT"] = pd.to_datetime(user_df["Fecha"], format="%d/%m/%Y", errors="coerce")
-                    ahora = pd.to_datetime(datetime.now().strftime("%d/%m/%Y"), format="%d/%m/%Y")
-                    g_30d = user_df[(user_df["Tipo"] == "Guardia") & ((ahora - user_df["Fecha_DT"]).dt.days <= 30) & ((ahora - user_df["Fecha_DT"]).dt.days >= 0)]
-                    st.success(f"🔥 **{len(g_30d)} guardias** realizadas en los últimos 30 días.")
+                    st.markdown("<br>", unsafe_allow_html=True)
+                    g30, g60, g90 = obtener_metricas_guardias(filtro_edgar)
+                    st.success(f"🔥 **{g30} guardias** en los últimos 30 días.")
+                    st.info(f"📅 **{g60} guardias** en los últimos 60 días.")
+                    st.warning(f"📊 **{g90} guardias** en los últimos 90 días.")
 
                 with col_data:
                     st.write("**📅 Historial Completo (Orden Año-Mes-Día)**")
+                    user_df = df[(df["Empleado"] == filtro_edgar) & (df["Estado"] == "Aprobado")].copy()
                     if not user_df.empty:
+                        user_df["Fecha_DT"] = pd.to_datetime(user_df["Fecha"], format="%d/%m/%Y", errors="coerce")
                         user_df = user_df.sort_values(by="Fecha_DT", ascending=False)
-                        user_df["Fecha Formateada"] = user_df["Fecha_DT"].dt.strftime("%Y-%m-%d").fillna(user_df["Fecha"])
-                        st.dataframe(user_df[["Fecha Formateada", "Tipo", "Horas"]], use_container_width=True, hide_index=True)
+                        user_df["Fecha"] = user_df["Fecha_DT"].dt.strftime("%Y-%m-%d").fillna(user_df["Fecha"])
+                        st.dataframe(user_df[["Fecha", "Tipo", "Horas", "Estado"]], use_container_width=True, hide_index=True)
                     else:
                         st.write("El usuario no registra movimientos aprobados.")
                         
                 st.markdown("---")
                 st.subheader(f"📥 Descargar Reportes Exclusivos de {filtro_edgar}")
+                
+                df_indiv = df[df["Empleado"] == filtro_edgar].copy()
+                df_indiv["Fecha_DT"] = pd.to_datetime(df_indiv["Fecha"], format="%d/%m/%Y", errors="coerce")
+                df_indiv = df_indiv.sort_values(by="Fecha_DT", ascending=False)
+                df_indiv["Fecha"] = df_indiv["Fecha_DT"].dt.strftime("%Y-%m-%d").fillna(df_indiv["Fecha"])
+                df_indiv = df_indiv.drop(columns=["Fecha_DT"])
+                
+                df_resumen_indiv = pd.DataFrame([{
+                    "Empleado": filtro_edgar,
+                    "Días Disponibles": int(d_d_ind),
+                    "Horas p/ próximo día": f"{int(h_r_ind)}/8 hs",
+                    "Días ya Usados": int(d_u_ind),
+                    "Total Horas Extra": f"{int(h_t_ind)} hs",
+                    "Guardias (30d)": g30,
+                    "Guardias (60d)": g60,
+                    "Guardias (90d)": g90
+                }])
+                
                 c_i1, c_i2 = st.columns(2)
                 with c_i1:
                     buffer = io.BytesIO()
                     with pd.ExcelWriter(buffer, engine='xlsxwriter') as writer:
-                        df[df["Empleado"] == filtro_edgar].to_excel(writer, index=False)
+                        df_resumen_indiv.to_excel(writer, sheet_name="Resumen de Metricas", index=False)
+                        df_indiv.to_excel(writer, sheet_name="Detalle de Movimientos", index=False)
                     st.download_button("📥 Excel Individual", buffer.getvalue(), f"Reporte_{filtro_edgar.replace(' ', '_')}.xlsx", use_container_width=True)
                 with c_i2:
                     pdf_indiv = generar_reporte_pdf(filtro_edgar)
@@ -339,6 +399,10 @@ if user_sel != "Seleccionar...":
             pendientes = df[df["Estado"].isin(["Pendiente", "Baja Pendiente"])].copy()
             
             if not pendientes.empty:
+                pendientes["Fecha_DT"] = pd.to_datetime(pendientes["Fecha"], format="%d/%m/%Y", errors="coerce")
+                pendientes = pendientes.sort_values(by="Fecha_DT", ascending=False)
+                pendientes["Fecha"] = pendientes["Fecha_DT"].dt.strftime("%Y-%m-%d").fillna(pendientes["Fecha"])
+                
                 for idx, row in pendientes.iterrows():
                     with st.container(border=True):
                         col_info, col_btn = st.columns([3, 1])
@@ -367,9 +431,15 @@ if user_sel != "Seleccionar...":
             st.write("Tus movimientos registrados:")
             u_df = df[df["Empleado"] == user_sel].copy()
             if not u_df.empty:
-                st.dataframe(u_df[["Fecha", "Tipo", "Horas", "Estado"]], use_container_width=True)
+                u_df["Fecha_DT"] = pd.to_datetime(u_df["Fecha"], format="%d/%m/%Y", errors="coerce")
+                u_df = u_df.sort_values(by="Fecha_DT", ascending=False)
+                u_df["Fecha_Mostrar"] = u_df["Fecha_DT"].dt.strftime("%Y-%m-%d").fillna(u_df["Fecha"])
+                
+                df_mostrar = u_df[["Fecha_Mostrar", "Tipo", "Horas", "Estado"]].rename(columns={"Fecha_Mostrar": "Fecha"})
+                st.dataframe(df_mostrar, use_container_width=True)
+                
                 u_df['ID'] = u_df.index
-                opciones = u_df.apply(lambda x: f"ID:{x['ID']} | {x['Fecha']} | {x['Tipo']} ({x['Estado']})", axis=1).tolist()
+                opciones = u_df.apply(lambda x: f"ID:{x['ID']} | {x['Fecha_Mostrar']} | {x['Tipo']} ({x['Estado']})", axis=1).tolist()
                 st.markdown("---")
                 borrar = st.selectbox("Seleccioná un registro para anular:", opciones)
                 
@@ -388,17 +458,26 @@ if user_sel != "Seleccionar...":
         with t_dict["📊 Reporte General"]:
             st.subheader("Descargar Informes del Sector")
             
+            df_export = df.copy()
+            df_export["Fecha_DT"] = pd.to_datetime(df_export["Fecha"], format="%d/%m/%Y", errors="coerce")
+            df_export = df_export.sort_values(by="Fecha_DT", ascending=False)
+            df_export["Fecha"] = df_export["Fecha_DT"].dt.strftime("%Y-%m-%d").fillna(df_export["Fecha"])
+            df_export = df_export.drop(columns=["Fecha_DT"])
+            
+            df_resumen = generar_dataframe_resumen()
+            
             col_down1, col_down2 = st.columns(2)
             with col_down1:
                 buffer = io.BytesIO()
                 with pd.ExcelWriter(buffer, engine='xlsxwriter') as writer:
-                    df.to_excel(writer, index=False)
+                    df_resumen.to_excel(writer, sheet_name="Resumen de Metricas", index=False)
+                    df_export.to_excel(writer, sheet_name="Detalle de Movimientos", index=False)
                 st.download_button("📥 Descargar Reporte en Excel (Completo)", buffer.getvalue(), "reporte_guardias.xlsx", use_container_width=True)
             
             with col_down2:
                 pdf_data = generar_reporte_pdf()
-                st.download_button("📄 Descargar Reporte en PDF (Presentable)", pdf_data, f"reporte_guardias_{datetime.now().strftime('%d/%m/%Y')}.pdf", "application/pdf", use_container_width=True)
+                st.download_button("📄 Descargar Reporte en PDF (Presentable)", pdf_data, f"reporte_guardias_{datetime.now().strftime('%Y-%m-%d')}.pdf", "application/pdf", use_container_width=True)
             
             st.markdown("---")
             st.write("Vista previa global de la base de datos:")
-            st.dataframe(df, use_container_width=True)
+            st.dataframe(df_export, use_container_width=True)
