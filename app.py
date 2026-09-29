@@ -4,6 +4,7 @@ import pandas as pd
 from datetime import datetime
 import io
 from fpdf import FPDF
+import altair as alt
 
 # --- CONFIGURACIÓN TÍTULOS ---
 EMPLEADOS = [
@@ -15,7 +16,6 @@ EMPLEADOS = [
     "Norberto Palacios", 
     "Viviana Ingribelli"
 ]
-# Edgar agregado como administrador
 ADMINS = ["Nicolas Vyhñak", "Viviana Ingribelli", "Edgar Galli"]
 PASSWORD_ADMIN = "mariva2026" 
 
@@ -48,23 +48,33 @@ def clean_txt(text):
         text = text.replace(search, replace)
     return text.encode('latin-1', 'ignore').decode('latin-1')
 
-def generar_reporte_pdf():
+def generar_reporte_pdf(empleado_filtro=None):
     pdf = FPDF()
     pdf.add_page()
     
     pdf.set_font("Helvetica", "B", 16)
     pdf.set_text_color(20, 50, 100) 
-    pdf.cell(0, 10, clean_txt("REPORTE DE GUARDIAS - SECTOR TÍTULOS"), ln=True, align="C")
     
+    if empleado_filtro:
+        pdf.cell(0, 10, clean_txt(f"REPORTE INDIVIDUAL - {empleado_filtro.upper()}"), ln=True, align="C")
+    else:
+        pdf.cell(0, 10, clean_txt("REPORTE DE GUARDIAS - SECTOR TÍTULOS"), ln=True, align="C")
+        
     pdf.set_font("Helvetica", "I", 10)
     pdf.set_text_color(100, 100, 100)
     pdf.cell(0, 6, f"Fecha de emision: {datetime.now().strftime('%d/%m/%Y %H:%M')}", ln=True, align="C")
     pdf.ln(10)
     
-    for emp in EMPLEADOS:
-        if emp == "Edgar Galli": continue  
+    empleados_a_procesar = [empleado_filtro] if empleado_filtro else [e for e in EMPLEADOS if e != "Edgar Galli"]
+    
+    for emp in empleados_a_procesar:
         h_tot, d_uso, d_disp, h_rem = obtener_resumen(emp)
-        emp_df = df[(df["Empleado"] == emp) & (df["Estado"] == "Aprobado")]
+        emp_df = df[(df["Empleado"] == emp) & (df["Estado"] == "Aprobado")].copy()
+        
+        # ORDENAMIENTO CRONOLÓGICO POR AÑO-MES-DÍA
+        emp_df["Fecha_DT"] = pd.to_datetime(emp_df["Fecha"], format="%d/%m/%Y", errors="coerce")
+        emp_df = emp_df.sort_values(by="Fecha_DT", ascending=False)
+        emp_df["Fecha_Fmt"] = emp_df["Fecha_DT"].dt.strftime("%Y-%m-%d").fillna(emp_df["Fecha"])
         
         pdf.set_font("Helvetica", "B", 13)
         pdf.set_text_color(20, 50, 100)
@@ -89,20 +99,20 @@ def generar_reporte_pdf():
         guardias = emp_df[emp_df["Tipo"] == "Guardia"]
         pdf.set_font("Helvetica", "B", 10)
         pdf.set_text_color(60, 60, 60)
-        pdf.cell(0, 6, clean_txt("   > Detalle de Guardias Realizadas:"), ln=True)
+        pdf.cell(0, 6, clean_txt("   > Detalle Cronologico de Guardias Realizadas:"), ln=True)
         
         if not guardias.empty:
             pdf.set_font("Helvetica", "B", 9)
             pdf.set_fill_color(235, 235, 235)
             pdf.cell(10, 6, "", ln=False) 
-            pdf.cell(60, 6, clean_txt("Fecha de la Guardia"), border=1, fill=True, align="C")
+            pdf.cell(60, 6, clean_txt("Fecha (Año-Mes-Dia)"), border=1, fill=True, align="C")
             pdf.cell(60, 6, clean_txt("Horas Computadas"), border=1, fill=True, align="C")
             pdf.ln()
             
             pdf.set_font("Helvetica", "", 9)
             for _, row in guardias.iterrows():
                 pdf.cell(10, 6, "", ln=False)
-                pdf.cell(60, 6, clean_txt(row["Fecha"]), border=1, align="C")
+                pdf.cell(60, 6, clean_txt(row["Fecha_Fmt"]), border=1, align="C")
                 pdf.cell(60, 6, f"+{row['Horas']} hs", border=1, align="C")
                 pdf.ln()
         else:
@@ -117,7 +127,7 @@ def generar_reporte_pdf():
         dias_tomados = emp_df[emp_df["Tipo"] == "Día Tomado"]
         pdf.set_font("Helvetica", "B", 10)
         pdf.set_text_color(60, 60, 60)
-        pdf.cell(0, 6, clean_txt("   > Detalle de Dias Compensatorios Tomados:"), ln=True)
+        pdf.cell(0, 6, clean_txt("   > Detalle Cronologico de Dias Tomados:"), ln=True)
         
         if not dias_tomados.empty:
             pdf.set_font("Helvetica", "B", 9)
@@ -130,7 +140,7 @@ def generar_reporte_pdf():
             pdf.set_font("Helvetica", "", 9)
             for _, row in dias_tomados.iterrows():
                 pdf.cell(10, 6, "", ln=False)
-                pdf.cell(60, 6, clean_txt(row["Fecha"]), border=1, align="C")
+                pdf.cell(60, 6, clean_txt(row["Fecha_Fmt"]), border=1, align="C")
                 pdf.cell(60, 6, clean_txt(row["Tipo"]), border=1, align="C")
                 pdf.ln()
         else:
@@ -148,7 +158,7 @@ def generar_reporte_pdf():
     return bytes(pdf.output())
 
 # --- INTERFAZ STREAMLIT ---
-st.title("🏦 Control de Guardias y Compensatorios - Títulos")
+st.title("🏦 Control de Guardias y Compensatorios")
 st.markdown("---")
 
 user_sel = st.selectbox("Identificate para continuar:", ["Seleccionar..."] + sorted(EMPLEADOS))
@@ -164,7 +174,7 @@ if user_sel != "Seleccionar...":
         st.session_state["admin_logueado"] = False
 
     if es_admin and not st.session_state["admin_logueado"]:
-        with st.expander("🔐 Administrador", expanded=True):
+        with st.expander("🔐 Administrador / Auditoría", expanded=True):
             pass_input = st.text_input("Contraseña de seguridad:", type="password")
             if st.button("Ingresar Sistema"):
                 if pass_input == PASSWORD_ADMIN:
@@ -177,7 +187,7 @@ if user_sel != "Seleccionar...":
     auth_admin = st.session_state["admin_logueado"] if es_admin else False
 
     if auth_admin:
-        if st.button("🔒 Salir de Modo Administrador"):
+        if st.button("🔒 Salir del Modo Seguro"):
             st.session_state["admin_logueado"] = False
             st.rerun()
 
@@ -192,9 +202,8 @@ if user_sel != "Seleccionar...":
         c3.metric("Total Horas (Aprobadas)", f"{int(h_tot)} hs")
         c4.metric("Días Ya Tomados", f"{int(d_uso)}")
 
-    # Lógica dinámica de pestañas mediante diccionario
     if es_auditor:
-        pest_nombres = ["📊 Resumen General del Sector"]
+        pest_nombres = ["📊 Panel de Auditoría Analítica"]
     else:
         pest_nombres = ["➕ Cargar Movimientos", "📜 Mi Historial"]
         
@@ -205,25 +214,99 @@ if user_sel != "Seleccionar...":
     tabs = st.tabs(pest_nombres)
     t_dict = dict(zip(pest_nombres, tabs))
 
-    if "📊 Resumen General del Sector" in t_dict:
-        with t_dict["📊 Resumen General del Sector"]:
-            st.subheader("📋 Resumen Consolidado de todo el Sector Títulos")
-            st.write("A continuación se muestra el estado actual y aprobado de cada integrante:")
+    # --- PANEL EXCLUSIVO PARA EDGAR GALLI ---
+    if "📊 Panel de Auditoría Analítica" in t_dict:
+        with t_dict["📊 Panel de Auditoría Analítica"]:
+            filtro_edgar = st.selectbox("🔎 Filtrar vista por empleado:", ["Todos los empleados (Vista Global)"] + [e for e in sorted(EMPLEADOS) if e != "Edgar Galli"])
+            st.markdown("---")
             
-            resumen_data = []
-            for emp in EMPLEADOS:
-                if emp == "Edgar Galli": continue
-                h_t, d_u, d_d, h_r = obtener_resumen(emp)
-                resumen_data.append({
-                    "Empleado": emp,
-                    "Días Disponibles": int(d_d),
-                    "Horas para próximo día": f"{int(h_r)}/8 hs",
-                    "Días ya Usados": int(d_u),
-                    "Total Horas Extra": f"{int(h_t)} hs"
-                })
-            resumen_df = pd.DataFrame(resumen_data)
-            st.dataframe(resumen_df, use_container_width=True, hide_index=True)
+            if filtro_edgar == "Todos los empleados (Vista Global)":
+                st.subheader("📋 Resumen Consolidado del Sector Títulos")
+                resumen_data = []
+                for emp in EMPLEADOS:
+                    if emp == "Edgar Galli": continue
+                    h_t, d_u, d_d, h_r = obtener_resumen(emp)
+                    resumen_data.append({
+                        "Empleado": emp,
+                        "Días Disponibles": int(d_d),
+                        "Horas p/ próximo día": f"{int(h_r)}/8 hs",
+                        "Días ya Usados": int(d_u),
+                        "Total Horas Extra": f"{int(h_t)} hs"
+                    })
+                st.dataframe(pd.DataFrame(resumen_data), use_container_width=True, hide_index=True)
+                
+                st.markdown("---")
+                st.subheader("📥 Descargar Reportes Globales")
+                c_g1, c_g2 = st.columns(2)
+                with c_g1:
+                    buffer = io.BytesIO()
+                    with pd.ExcelWriter(buffer, engine='xlsxwriter') as writer:
+                        df.to_excel(writer, index=False)
+                    st.download_button("📥 Excel Global", buffer.getvalue(), f"Titulos_Global_{datetime.now().strftime('%Y-%m-%d')}.xlsx", use_container_width=True)
+                with c_g2:
+                    pdf_data = generar_reporte_pdf()
+                    st.download_button("📄 PDF Global", pdf_data, f"Titulos_Global_{datetime.now().strftime('%Y-%m-%d')}.pdf", "application/pdf", use_container_width=True)
 
+            else:
+                h_t_ind, d_u_ind, d_d_ind, h_r_ind = obtener_resumen(filtro_edgar)
+                st.markdown(f"### 🎯 Análisis de Desempeño: {filtro_edgar}")
+                
+                c_m1, c_m2, c_m3, c_m4 = st.columns(4)
+                c_m1.metric("Días Disponibles", int(d_d_ind))
+                c_m2.metric("Horas p/ Próximo Día", f"{int(h_r_ind)}/8 hs")
+                c_m3.metric("Total Horas Acumuladas", f"{int(h_t_ind)} hs")
+                c_m4.metric("Días Usados", int(d_u_ind))
+                
+                col_chart, col_data = st.columns([1, 1.5])
+                
+                with col_chart:
+                    st.write("**📈 Balance de Productividad**")
+                    horas_consumidas = int(d_u_ind * 8)
+                    horas_disponibles = int(h_t_ind) - horas_consumidas
+                    
+                    if int(h_t_ind) > 0:
+                        source = pd.DataFrame({
+                            "Estado": ["Horas Disponibles", "Horas Consumidas"],
+                            "Valor": [horas_disponibles, horas_consumidas]
+                        })
+                        chart = alt.Chart(source).mark_arc(innerRadius=40).encode(
+                            theta=alt.Theta(field="Valor", type="quantitative"),
+                            color=alt.Color(field="Estado", type="nominal", scale=alt.Scale(range=['#2ca02c', '#d62728'])),
+                            tooltip=["Estado", "Valor"]
+                        ).properties(height=250)
+                        st.altair_chart(chart, use_container_width=True)
+                    else:
+                        st.info("Sin horas cargadas para graficar.")
+                        
+                    # Métrica de los últimos 30 días
+                    user_df = df[(df["Empleado"] == filtro_edgar) & (df["Estado"] == "Aprobado")].copy()
+                    user_df["Fecha_DT"] = pd.to_datetime(user_df["Fecha"], format="%d/%m/%Y", errors="coerce")
+                    ahora = pd.to_datetime(datetime.now().strftime("%d/%m/%Y"), format="%d/%m/%Y")
+                    g_30d = user_df[(user_df["Tipo"] == "Guardia") & ((ahora - user_df["Fecha_DT"]).dt.days <= 30) & ((ahora - user_df["Fecha_DT"]).dt.days >= 0)]
+                    st.success(f"🔥 **{len(g_30d)} guardias** realizadas en los últimos 30 días.")
+
+                with col_data:
+                    st.write("**📅 Historial Completo (Orden Año-Mes-Día)**")
+                    if not user_df.empty:
+                        user_df = user_df.sort_values(by="Fecha_DT", ascending=False)
+                        user_df["Fecha Formateada"] = user_df["Fecha_DT"].dt.strftime("%Y-%m-%d").fillna(user_df["Fecha"])
+                        st.dataframe(user_df[["Fecha Formateada", "Tipo", "Horas"]], use_container_width=True, hide_index=True)
+                    else:
+                        st.write("El usuario no registra movimientos aprobados.")
+                        
+                st.markdown("---")
+                st.subheader(f"📥 Descargar Reportes Exclusivos de {filtro_edgar}")
+                c_i1, c_i2 = st.columns(2)
+                with c_i1:
+                    buffer = io.BytesIO()
+                    with pd.ExcelWriter(buffer, engine='xlsxwriter') as writer:
+                        df[df["Empleado"] == filtro_edgar].to_excel(writer, index=False)
+                    st.download_button("📥 Excel Individual", buffer.getvalue(), f"Reporte_{filtro_edgar.replace(' ', '_')}.xlsx", use_container_width=True)
+                with c_i2:
+                    pdf_indiv = generar_reporte_pdf(filtro_edgar)
+                    st.download_button("📄 PDF Individual", pdf_indiv, f"Reporte_{filtro_edgar.replace(' ', '_')}.pdf", "application/pdf", use_container_width=True)
+
+    # --- RESTO DE PESTAÑAS (CARGA, VALIDACIONES, REPORTE ADMIN NORMAL) ---
     if "➕ Cargar Movimientos" in t_dict:
         with t_dict["➕ Cargar Movimientos"]:
             col_g, col_d = st.columns(2)
